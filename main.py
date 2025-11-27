@@ -321,25 +321,79 @@ class SnakeStrategy:
                         visited.add(check_pos)
                         queue.append(check_pos)
 
-            score += space_count * 10
-
-            # Prefer moves that follow the tail (creates a loop)
+            # ADJUSTED SPACE SCORING: Reduce weight when tight looping
+            # Check if we're close to our tail (tight looping)
             if len(self.my_body) > 3:
                 tail_pos = self.my_body[-1]
                 dist_to_tail = abs(next_pos[0] - tail_pos[0]) + abs(next_pos[1] - tail_pos[1])
-                # Prefer moderate distance to tail (not too close, not too far)
-                if 2 <= dist_to_tail <= 4:
-                    score += 20
+                if dist_to_tail <= 2:
+                    # We're tight looping - space is less important
+                    score += space_count * 3  # Reduced weight
+                else:
+                    # Normal space weighting
+                    score += space_count * 10
+            else:
+                score += space_count * 10
+
+            # TIGHT LOOPING: Prefer moves that put us right behind the tail
+            if len(self.my_body) > 3:
+                tail_pos = self.my_body[-1]
+                dist_to_tail = abs(next_pos[0] - tail_pos[0]) + abs(next_pos[1] - tail_pos[1])
+
+                # Heavily reward being exactly 1 unit from tail (right behind it)
+                if dist_to_tail == 1:
+                    score += 100  # Strong preference for tight following
+                elif dist_to_tail == 2:
+                    score += 30   # Moderate preference for being close
+                elif dist_to_tail == 0:
+                    # We're at the tail position - this is good as tail will move
+                    score += 80
+                # Penalize being too far from tail
+                elif dist_to_tail > 4:
+                    score -= 20
+
+                # PATH FOLLOWING: Check if this move is on the optimal path to tail
+                # Create a temporary obstacles set for pathfinding
+                path_obstacles = set()
+                for snake in self.all_snakes:
+                    snake_body = [tuple(segment.values()) for segment in snake['body']]
+                    # For our snake, exclude the tail since it will move
+                    if snake['id'] == self.my_snake['id']:
+                        if len(snake_body) > 1:
+                            path_obstacles.update(snake_body[:-1])
+                    else:
+                        # For other snakes, include most of body
+                        path_obstacles.update(snake_body[:-1] if len(snake_body) > 1 else snake_body)
+
+                # Find the optimal path from next_pos to tail
+                path_to_tail = self.find_path_bfs(next_pos, tail_pos, path_obstacles)
+                if path_to_tail is not None:
+                    # Bonus for moves that have a clear path to tail
+                    score += 50
+                    # Additional bonus for short paths (tight looping)
+                    if len(path_to_tail) <= 2:
+                        score += 50
 
             # Prefer moves toward center of board (more options)
+            # But reduce this preference when tight looping
             center_x, center_y = self.board_width // 2, self.board_height // 2
             dist_to_center = abs(next_pos[0] - center_x) + abs(next_pos[1] - center_y)
-            score -= dist_to_center
 
-            # Avoid corners
+            # Check if we're in tight loop mode
+            tail_dist = abs(next_pos[0] - self.my_body[-1][0]) + abs(next_pos[1] - self.my_body[-1][1])
+            if tail_dist <= 2 and len(self.my_body) > 3:
+                # In tight loop - center is less important
+                score -= dist_to_center // 2
+            else:
+                score -= dist_to_center
+
+            # Avoid corners (less penalty when tight looping)
             if (next_pos[0] in [0, self.board_width-1] and
                 next_pos[1] in [0, self.board_height-1]):
-                score -= 50
+                if tail_dist <= 2 and len(self.my_body) > 3:
+                    score -= 20  # Reduced penalty when tight looping
+                else:
+                    score -= 50
 
             # Check if move leads to dead end (only one escape)
             escape_count = 0
@@ -432,6 +486,41 @@ class SnakeStrategy:
                     return path[0]
 
         # Step 4: If not pursuing food, execute looping strategy
+        # ENHANCED: Try to actively chase tail for tight looping when snake is long
+        if len(self.my_body) >= 4 and self.my_health > 25:
+            # Try to find direct path to tail position
+            tail_pos = self.my_body[-1]
+            obstacles = set()
+            for snake in self.all_snakes:
+                snake_body = [tuple(segment.values()) for segment in snake['body']]
+                # For our snake, exclude tail since it will move
+                if snake['id'] == self.my_snake['id']:
+                    if len(snake_body) > 1:
+                        obstacles.update(snake_body[:-1])
+                else:
+                    obstacles.update(snake_body[:-1] if len(snake_body) > 1 else snake_body)
+
+            # Find path to tail
+            tail_path = self.find_path_bfs(self.my_head, tail_pos, obstacles)
+
+            if tail_path and tail_path[0] in valid_moves:
+                # Check if this move is safe (has escape routes)
+                next_pos = self.get_next_position(self.my_head, tail_path[0])
+                escape_count = 0
+                for escape_vec in self.moves.values():
+                    escape_pos = (next_pos[0] + escape_vec[0], next_pos[1] + escape_vec[1])
+                    if (self.is_valid_position(escape_pos) and
+                        escape_pos not in obstacles and
+                        escape_pos != self.my_head):
+                        escape_count += 1
+
+                # Only take direct path if we have at least one escape route
+                if escape_count >= 1:
+                    dist_to_tail = len(tail_path)
+                    print(f"Turn {self.turn}: Chasing tail (distance: {dist_to_tail}, escape routes: {escape_count})")
+                    return tail_path[0]
+
+        # Otherwise use the scored looping strategy
         loop_move = self.find_safe_loop_move(safe_moves)
 
         if loop_move:
